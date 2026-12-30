@@ -1793,7 +1793,7 @@
       dirHandle: null,
       folderName: '',
       filters: { empId: 'all', range: 'all', from: '', to: '' },
-      history: { sub: 'all', search: '', empId: 'all' },
+      history: { sub: 'all', search: '', empId: 'all', onlyUnsettled: false },
       matFilter: { search: '', project: 'all', empId: 'all' },
       vaultFilter: { search: '', warranty: 'all' },
       vaultView: 'list', // 'list' | 'form'
@@ -2013,6 +2013,65 @@
 
     function getUserById(id) {
       return state.db.users.find((u) => u.id === id) || null;
+    }
+
+    function isDateSettled(user, jdate) {
+      if (!user || !user.settled_until) return false;
+      const until = normalizeJDate(user.settled_until);
+      const d = normalizeJDate(jdate);
+      return Boolean(until && d && d <= until);
+    }
+
+    function openSettledUntilModal(userId = null) {
+      const uidTarget = userId && userId !== 'all' ? userId : state.currentUser.id;
+      const u = getUserById(uidTarget);
+      if (!u) return;
+      const cur = u.settled_until || '';
+      showModal(`
+        <div class="modal-head">
+          <h3>ثبت تاریخ تسویه حقوق${isAdmin() && u.id !== state.currentUser.id ? ` — ${esc(u.full_name)}` : ''}</h3>
+          <button type="button" class="btn btn-soft btn-icon" onclick="closeModal()">✕</button>
+        </div>
+        <p style="font-size:13px;color:var(--text-muted);margin-bottom:14px">
+          مشخص کنید تا چه تاریخی حقوق پرداخت/دریافت شده است. تمام کارکردها و هزینه‌های این تاریخ و روزهای قبل از آن، با برچسب <strong>«تسویه شد»</strong> علامت‌گذاری می‌شوند.
+        </p>
+        <div class="field">
+          <label>تسویه‌شده تا تاریخ (شمسی)</label>
+          <div class="inline-add">
+            <input id="su-date-inp" class="input" dir="ltr" style="text-align:right;font-weight:800" value="${esc(cur || todayJalali())}" placeholder="1405/10/15" />
+            <button type="button" class="btn btn-soft" onclick="document.getElementById('su-date-inp').value=todayJalali()">امروز</button>
+          </div>
+          <div class="hint">مثال: 1405/10/15 — همه روزهای ۱۵ دی و قبل از آن «تسویه شد» می‌خورند.</div>
+        </div>
+        <div class="modal-foot">
+          ${cur ? `<button type="button" class="btn btn-soft-danger" style="margin-left:auto" onclick="saveSettledUntil('${jsArg(u.id)}', true)">حذف تاریخ تسویه</button>` : ''}
+          <button type="button" class="btn btn-soft" onclick="closeModal()">انصراف</button>
+          <button type="button" class="btn btn-emerald" onclick="saveSettledUntil('${jsArg(u.id)}', false)">ثبت تسویه تا این تاریخ</button>
+        </div>
+      `);
+    }
+
+    async function saveSettledUntil(userId, clearIt = false) {
+      const idx = state.db.users.findIndex((u) => u.id === userId);
+      if (idx === -1) return;
+      if (clearIt) {
+        state.db.users[idx].settled_until = '';
+        if (state.currentUser && state.currentUser.id === userId) state.currentUser = state.db.users[idx];
+        await persistDb();
+        closeModal();
+        renderView();
+        toast('تاریخ تسویه پاک شد', 'info');
+        return;
+      }
+      const raw = document.getElementById('su-date-inp')?.value || '';
+      const norm = normalizeJDate(raw);
+      if (!norm) return toast('تاریخ شمسی معتبر وارد کنید (مثلاً: 1405/10/15)', 'err');
+      state.db.users[idx].settled_until = norm;
+      if (state.currentUser && state.currentUser.id === userId) state.currentUser = state.db.users[idx];
+      await persistDb();
+      closeModal();
+      renderView();
+      toast(`تمام روزهای تا ${toFaDigits(norm)} به عنوان «تسویه شد» علامت‌گذاری شدند`, 'ok');
     }
 
     function switchAuthTab(tab) {
@@ -2505,6 +2564,7 @@
               <input class="input" style="width:126px;padding:7px 10px" placeholder="تا: 1405/10/30" value="${esc(state.filters.to)}" onchange="state.filters.to=this.value;renderView()" dir="ltr" />
             </div>` : ''}
           <div style="margin-right:auto;display:flex;gap:8px;flex-wrap:wrap">
+            ${targetId !== 'all' ? `<button type="button" class="btn btn-soft-emerald btn-sm" onclick="openSettledUntilModal('${jsArg(targetId)}')">✓ ثبت تاریخ تسویه</button>` : ''}
             ${adm ? `<button type="button" class="btn btn-gold btn-sm" onclick="goTab('receive')">دریافت گزارش کارمندان</button>` : `<button type="button" class="btn btn-gold btn-sm" onclick="goTab('send')">ارسال گزارش به مدیر</button>`}
             <button type="button" class="btn btn-soft btn-sm" onclick="printStatement('${jsArg(targetId)}')">چاپ فیش تسویه</button>
             <button type="button" class="btn btn-soft-gold btn-sm" onclick="exportCsv('summary')">اکسل</button>
@@ -2609,8 +2669,26 @@
           </div>
         </div>` : '';
 
+      const targetUserObj = targetId !== 'all' ? getUserById(targetId) : null;
+      let settledBanner = '';
+      if (targetUserObj && targetUserObj.settled_until) {
+        const su = normalizeJDate(targetUserObj.settled_until);
+        const unsettledLogs = state.db.work_logs.filter((w) => w.user === targetUserObj.id && (!su || (normalizeJDate(w.work_date) || '') > su));
+        const unsettledHours = unsettledLogs.reduce((s, w) => s + (Number(w.hours) || 0), 0);
+        const unsettledDays = new Set(unsettledLogs.map((w) => w.work_date)).size;
+        settledBanner = `
+          <div class="banner" style="background:var(--emerald-soft);border-color:rgba(5,150,105,0.35)">
+            <div>
+              <strong style="color:var(--emerald)">✓ حقوق تا تاریخ ${toFaDigits(su)} تسویه شده است</strong>
+              <div style="font-size:12px;color:var(--text-muted)">کارکرد تسویه‌نشده بعد از این تاریخ: <strong>${fmtNum(unsettledHours, 2)} ساعت</strong> (${fmtNum(unsettledDays)} روز)</div>
+            </div>
+            <button type="button" class="btn btn-soft-emerald btn-sm" onclick="openSettledUntilModal('${jsArg(targetUserObj.id)}')">تغییر تاریخ تسویه</button>
+          </div>`;
+      }
+
       return `
         ${filterBar}
+        ${settledBanner}
         ${folderBanner}
         ${kpis}
         <div class="charts-grid">
@@ -3114,6 +3192,12 @@
           <label>توضیحات / شماره پیگیری</label>
           <input id="settle-note" class="input" placeholder="مثلاً: واریز کارت به کارت..." />
         </div>
+        <div class="field">
+          <label style="display:flex;align-items:center;gap:7px;cursor:pointer">
+            <input id="settle-mark-until" type="checkbox" checked />
+            <span>علامت‌گذاری روزهای تا این تاریخ به عنوان «تسویه شد»</span>
+          </label>
+        </div>
         <div class="modal-foot">
           <button type="button" class="btn btn-soft" onclick="closeModal()">انصراف</button>
           <button type="button" class="btn btn-gold" onclick="confirmSettle('${jsArg(userId)}')">ثبت تسویه نهایی</button>
@@ -3136,6 +3220,10 @@
         note: note || 'تسویه نهایی حساب',
         created: new Date().toISOString(),
       });
+      if (document.getElementById('settle-mark-until')?.checked) {
+        const uIdx = state.db.users.findIndex((u) => u.id === userId);
+        if (uIdx !== -1) state.db.users[uIdx].settled_until = date;
+      }
       await persistDb();
       closeModal();
       renderView();
@@ -4278,6 +4366,7 @@
           full_name: u.full_name,
           job_title: u.job_title || '',
           emp_code: u.emp_code || u.username,
+          settled_until: u.settled_until || '',
         },
         work_logs: logs.map((w) => ({
           id: w.id,
@@ -4803,12 +4892,15 @@
           const rangeStr = w.start_time && w.end_time ? ` (${format24TimeFa(w.start_time)} تا ${format24TimeFa(w.end_time)})` : '';
           const hay = `${u?.full_name || ''} ${w.work_date} ${topicsStr} ${w.note || ''}`.toLowerCase();
           if (q && !hay.includes(q)) continue;
+          const settledW = isDateSettled(u, w.work_date);
+          if (h.onlyUnsettled && settledW) continue;
           rows.push({
             kind: 'work',
             date: normalizeJDate(w.work_date) || w.work_date,
             created: w.created || '',
             item: w,
             user: u,
+            settled: settledW,
             amount: calcLogWage(w, u),
             sign: 1,
             title: `${fmtNum(w.hours, 2)} ساعت کارکرد${rangeStr}${topicsStr ? ' — ' + topicsStr : ''}`,
@@ -4823,12 +4915,15 @@
           const m = TX_META[t.tx_type] || TX_META.advance;
           const hay = `${u?.full_name || ''} ${t.tx_date} ${m.label} ${t.category || ''} ${t.note || ''}`.toLowerCase();
           if (q && !hay.includes(q)) continue;
+          const settledT = t.tx_type === 'settlement' || isDateSettled(u, t.tx_date);
+          if (h.onlyUnsettled && settledT) continue;
           rows.push({
             kind: 'tx',
             date: normalizeJDate(t.tx_date) || t.tx_date,
             created: t.created || '',
             item: t,
             user: u,
+            settled: settledT,
             amount: Number(t.amount) || 0,
             sign: m.sign,
             title: `${m.short}${t.category ? ' — ' + t.category : ''}`,
@@ -4865,6 +4960,7 @@
             <button type="button" class="pill-btn ${h.sub === 'work' ? 'active' : ''}" onclick="state.history.sub='work';renderView()">فقط کارکردها</button>
             <button type="button" class="pill-btn ${h.sub === 'mat' ? 'active' : ''}" onclick="state.history.sub='mat';renderView()">اقلام مصرفی</button>
             <button type="button" class="pill-btn ${h.sub === 'tx' ? 'active' : ''}" onclick="state.history.sub='tx';renderView()">فقط مالی و هزینه‌ها</button>
+            <button type="button" class="pill-btn ${h.onlyUnsettled ? 'active' : ''}" onclick="state.history.onlyUnsettled=!state.history.onlyUnsettled;renderView()">فقط تسویه‌نشده‌ها</button>
           </div>
           <input id="hist-search-inp" class="input" style="max-width:220px;padding:7px 12px" placeholder="جستجو در نام، تاریخ، پروژه، کالا..." value="${esc(h.search)}" oninput="state.history.search=this.value;renderView('hist-search-inp')" />
           ${adm ? `
@@ -4873,6 +4969,7 @@
               ${state.db.users.map((u) => `<option value="${esc(u.id)}" ${h.empId === u.id ? 'selected' : ''}>${esc(u.full_name)}</option>`).join('')}
             </select>` : ''}
           <div style="margin-right:auto;display:flex;gap:6px;flex-wrap:wrap">
+            ${(!adm || h.empId !== 'all') ? `<button type="button" class="btn btn-soft-emerald btn-sm" onclick="openSettledUntilModal('${jsArg(adm ? h.empId : myId)}')">✓ ثبت تاریخ تسویه</button>` : ''}
             <button type="button" class="btn btn-soft btn-sm" onclick="exportCsv('work', true)">اکسل کارکرد</button>
             <button type="button" class="btn btn-soft btn-sm" onclick="exportMaterialsCsv()">اکسل اقلام</button>
             <button type="button" class="btn btn-soft btn-sm" onclick="exportCsv('tx', true)">اکسل مالی</button>
@@ -4900,11 +4997,14 @@
                       <td style="white-space:nowrap"><strong>${toFaDigits(r.date)}</strong></td>
                       <td>${esc(r.user ? r.user.full_name : '—')}</td>
                       <td>
-                        ${r.kind === 'work'
-                          ? '<span class="badge badge-slate">کارکرد</span>'
-                          : r.kind === 'mat'
-                            ? '<span class="badge badge-sky">اقلام پروژه</span>'
-                            : `<span class="badge ${r.meta.badge}">${esc(r.meta.short)}</span>`}
+                        <div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center">
+                          ${r.kind === 'work'
+                            ? '<span class="badge badge-slate">کارکرد</span>'
+                            : r.kind === 'mat'
+                              ? '<span class="badge badge-sky">اقلام پروژه</span>'
+                              : `<span class="badge ${r.meta.badge}">${esc(r.meta.short)}</span>`}
+                          ${r.settled ? '<span class="badge badge-emerald">✓ تسویه شد</span>' : ''}
+                        </div>
                       </td>
                       <td>
                         <div style="font-weight:600">${esc(r.title)}</div>
@@ -5326,13 +5426,15 @@
       const workRows = [...acc.logs].sort((a, b) => a.work_date.localeCompare(b.work_date)).map((w) => {
         const wu = getUserById(w.user);
         const rng = w.start_time && w.end_time ? `${format24TimeFa(w.start_time)} تا ${format24TimeFa(w.end_time)}` : 'دستی';
-        return `<tr><td>${toFaDigits(w.work_date)}</td><td>${esc(wu?.full_name || '')}</td><td>${esc(rng)}</td><td>${fmtNum(w.hours, 2)}</td><td>${esc((w.topics || []).join('، '))}</td><td>${fmtMoney(calcLogWage(w, wu))}</td></tr>`;
+        const stTag = isDateSettled(wu, w.work_date) ? ' <span style="color:#059669;font-weight:700">(تسویه شد)</span>' : '';
+        return `<tr><td>${toFaDigits(w.work_date)}${stTag}</td><td>${esc(wu?.full_name || '')}</td><td>${esc(rng)}</td><td>${fmtNum(w.hours, 2)}</td><td>${esc((w.topics || []).join('، '))}</td><td>${fmtMoney(calcLogWage(w, wu))}</td></tr>`;
       }).join('');
 
       const txRows = [...acc.txs].sort((a, b) => a.tx_date.localeCompare(b.tx_date)).map((t) => {
         const tu = getUserById(t.user);
         const m = TX_META[t.tx_type] || TX_META.advance;
-        return `<tr><td>${toFaDigits(t.tx_date)}</td><td>${esc(tu?.full_name || '')}</td><td>${esc(m.label)}</td><td>${esc(t.category || '')}</td><td>${m.sign > 0 ? '+' : '−'} ${fmtMoney(t.amount)}</td><td>${esc(t.note || '')}</td></tr>`;
+        const stTag = (t.tx_type !== 'settlement' && isDateSettled(tu, t.tx_date)) ? ' <span style="color:#059669;font-weight:700">(تسویه شد)</span>' : '';
+        return `<tr><td>${toFaDigits(t.tx_date)}${stTag}</td><td>${esc(tu?.full_name || '')}</td><td>${esc(m.label)}</td><td>${esc(t.category || '')}</td><td>${m.sign > 0 ? '+' : '−'} ${fmtMoney(t.amount)}</td><td>${esc(t.note || '')}</td></tr>`;
       }).join('');
 
       area.innerHTML = `
