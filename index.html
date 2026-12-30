@@ -2027,13 +2027,14 @@
       const u = getUserById(uidTarget);
       if (!u) return;
       const cur = u.settled_until || '';
+      const curAmt = Number(u.settled_amount) || 0;
       showModal(`
         <div class="modal-head">
-          <h3>ثبت تاریخ تسویه حقوق${isAdmin() && u.id !== state.currentUser.id ? ` — ${esc(u.full_name)}` : ''}</h3>
+          <h3>ثبت تسویه حقوق${isAdmin() && u.id !== state.currentUser.id ? ` — ${esc(u.full_name)}` : ''}</h3>
           <button type="button" class="btn btn-soft btn-icon" onclick="closeModal()">✕</button>
         </div>
         <p style="font-size:13px;color:var(--text-muted);margin-bottom:14px">
-          مشخص کنید تا چه تاریخی حقوق پرداخت/دریافت شده است. تمام کارکردها و هزینه‌های این تاریخ و روزهای قبل از آن، با برچسب <strong>«تسویه شد»</strong> علامت‌گذاری می‌شوند.
+          مشخص کنید تا چه تاریخی و چه مبلغی حقوق پرداخت/دریافت شده است. تمام کارکردها و هزینه‌های این تاریخ و روزهای قبل از آن، با برچسب <strong>«تسویه شد»</strong> نمایش داده می‌شوند.
         </p>
         <div class="field">
           <label>تسویه‌شده تا تاریخ (شمسی)</label>
@@ -2043,10 +2044,14 @@
           </div>
           <div class="hint">مثال: 1405/10/15 — همه روزهای ۱۵ دی و قبل از آن «تسویه شد» می‌خورند.</div>
         </div>
+        <div class="field">
+          <label>مبلغ تسویه‌شده / دریافتی (تومان)</label>
+          <input id="su-amt-inp" class="input" type="text" inputmode="numeric" dir="ltr" style="text-align:right;font-weight:800;font-size:15px" value="${curAmt ? esc(curAmt) : ''}" placeholder="مثلاً: 15000000 (اختیاری)" />
+        </div>
         <div class="modal-foot">
-          ${cur ? `<button type="button" class="btn btn-soft-danger" style="margin-left:auto" onclick="saveSettledUntil('${jsArg(u.id)}', true)">حذف تاریخ تسویه</button>` : ''}
+          ${cur ? `<button type="button" class="btn btn-soft-danger" style="margin-left:auto" onclick="saveSettledUntil('${jsArg(u.id)}', true)">حذف تسویه</button>` : ''}
           <button type="button" class="btn btn-soft" onclick="closeModal()">انصراف</button>
-          <button type="button" class="btn btn-emerald" onclick="saveSettledUntil('${jsArg(u.id)}', false)">ثبت تسویه تا این تاریخ</button>
+          <button type="button" class="btn btn-emerald" onclick="saveSettledUntil('${jsArg(u.id)}', false)">ثبت تسویه</button>
         </div>
       `);
     }
@@ -2056,22 +2061,26 @@
       if (idx === -1) return;
       if (clearIt) {
         state.db.users[idx].settled_until = '';
+        state.db.users[idx].settled_amount = 0;
         if (state.currentUser && state.currentUser.id === userId) state.currentUser = state.db.users[idx];
         await persistDb();
         closeModal();
         renderView();
-        toast('تاریخ تسویه پاک شد', 'info');
+        toast('اطلاعات تسویه پاک شد', 'info');
         return;
       }
       const raw = document.getElementById('su-date-inp')?.value || '';
       const norm = normalizeJDate(raw);
       if (!norm) return toast('تاریخ شمسی معتبر وارد کنید (مثلاً: 1405/10/15)', 'err');
+      const amt = parseMoney(document.getElementById('su-amt-inp')?.value || '');
       state.db.users[idx].settled_until = norm;
+      state.db.users[idx].settled_amount = amt;
       if (state.currentUser && state.currentUser.id === userId) state.currentUser = state.db.users[idx];
       await persistDb();
       closeModal();
       renderView();
-      toast(`تمام روزهای تا ${toFaDigits(norm)} به عنوان «تسویه شد» علامت‌گذاری شدند`, 'ok');
+      const amtTxt = amt > 0 ? ` به مبلغ ${fmtMoney(amt)}` : '';
+      toast(`تسویه تا تاریخ ${toFaDigits(norm)}${amtTxt} ثبت شد`, 'ok');
     }
 
     function switchAuthTab(tab) {
@@ -2679,7 +2688,7 @@
         settledBanner = `
           <div class="banner" style="background:var(--emerald-soft);border-color:rgba(5,150,105,0.35)">
             <div>
-              <strong style="color:var(--emerald)">✓ حقوق تا تاریخ ${toFaDigits(su)} تسویه شده است</strong>
+              <strong style="color:var(--emerald)">✓ تا تاریخ ${toFaDigits(su)} تسویه شد${Number(targetUserObj.settled_amount) > 0 ? ` — مبلغ: ${fmtMoney(targetUserObj.settled_amount)}` : ''}</strong>
               <div style="font-size:12px;color:var(--text-muted)">کارکرد تسویه‌نشده بعد از این تاریخ: <strong>${fmtNum(unsettledHours, 2)} ساعت</strong> (${fmtNum(unsettledDays)} روز)</div>
             </div>
             <button type="button" class="btn btn-soft-emerald btn-sm" onclick="openSettledUntilModal('${jsArg(targetUserObj.id)}')">تغییر تاریخ تسویه</button>
@@ -3222,7 +3231,10 @@
       });
       if (document.getElementById('settle-mark-until')?.checked) {
         const uIdx = state.db.users.findIndex((u) => u.id === userId);
-        if (uIdx !== -1) state.db.users[uIdx].settled_until = date;
+        if (uIdx !== -1) {
+          state.db.users[uIdx].settled_until = date;
+          state.db.users[uIdx].settled_amount = amount;
+        }
       }
       await persistDb();
       closeModal();
@@ -4367,6 +4379,7 @@
           job_title: u.job_title || '',
           emp_code: u.emp_code || u.username,
           settled_until: u.settled_until || '',
+          settled_amount: Number(u.settled_amount) || 0,
         },
         work_logs: logs.map((w) => ({
           id: w.id,
@@ -4977,6 +4990,15 @@
           </div>
         </div>
 
+        ${(() => {
+          const hu = (!adm || h.empId !== 'all') ? getUserById(adm ? h.empId : myId) : null;
+          if (!hu || !hu.settled_until) return '';
+          const amtTxt = Number(hu.settled_amount) > 0 ? ` — مبلغ تسویه: <strong>${fmtMoney(hu.settled_amount)}</strong>` : '';
+          return `<div class="banner" style="background:var(--emerald-soft);border-color:rgba(5,150,105,0.35);margin-bottom:14px">
+            <div style="color:var(--emerald);font-weight:700">✓ تا تاریخ ${toFaDigits(hu.settled_until)} تسویه شده${amtTxt}</div>
+            <button type="button" class="btn btn-soft-emerald btn-sm" onclick="openSettledUntilModal('${jsArg(hu.id)}')">ویرایش</button>
+          </div>`;
+        })()}
         <div class="card">
           ${rows.length ? `
             <div class="table-wrap">
@@ -5447,6 +5469,7 @@
           <div><strong>بازه گزارش:</strong> ${bounds.from || bounds.to ? `${toFaDigits(bounds.from || 'ابتدا')} تا ${toFaDigits(bounds.to || 'انتها')}` : 'کل سوابق ثبت‌شده'}</div>
           <div><strong>جمع ساعات کارکرد:</strong> ${fmtNum(acc.totalHours, 2)} ساعت (${fmtNum(acc.daysCount)} روز)</div>
           <div><strong>نرخ پایه:</strong> ${u ? fmtMoney(u.pay_type === 'daily' ? u.daily_rate : u.hourly_rate) + (u.pay_type === 'daily' ? ' / روزانه' : ' / ساعتی') : 'متغیر'}</div>
+          ${u && u.settled_until ? `<div style="grid-column:1 / -1;color:#059669"><strong>آخرین تسویه ثبت‌شده:</strong> تا تاریخ ${toFaDigits(u.settled_until)}${Number(u.settled_amount) > 0 ? ` — مبلغ: ${fmtMoney(u.settled_amount)}` : ''}</div>` : ''}
         </div>
         <h4 style="margin:8px 0 6px;color:#0F294A">ریز کارکردهای روزانه (۲۴ ساعته)</h4>
         <table class="pr-table"><thead><tr><th>تاریخ</th><th>کارمند</th><th>بازه ۲۴ ساعته</th><th>ساعت</th><th>موضوعات</th><th>حقوق روز</th></tr></thead><tbody>${workRows || '<tr><td colspan="6" style="text-align:center">موردی ثبت نشده</td></tr>'}</tbody></table>
